@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WebXR Dichoptic v10.5 (실행 버튼 즉시 적용 + 패널 자동 닫힘)</title>
+<style>
+  html, body { margin:0; height:100%; background:#000; color:#ddd; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; }
+  canvas { display:block; }
+  :root { --panelW: 470px; }
+  #dock { position: fixed; top: 10px; right: 10px; width: var(--panelW); max-height: 84vh; overflow: auto; padding: 10px;
+          border-radius: 12px; background: rgba(20,20,25,.92); color: #eaeaea; z-index: 10000; border: 1px solid #333; font-size: 14px; }
+  #dock .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  #dock .section { margin: 8px 0; padding-bottom: 8px; border-bottom: 1px dashed #3a3a3a; }
+  #dock summary { cursor:pointer; font-weight:600; }
+  #dock .btn { padding:6px 10px; border:1px solid #555; background:#2a2a2a; border-radius:8px; cursor:pointer; }
+  .tag { padding:2px 6px; border:1px solid #555; border-radius:8px; background:#222; font-size:12px }
+  #overlay { position:fixed; inset:0; background:rgba(0,0,0,.7); z-index:10001; display:none; }
+  #panel { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:min(960px,94vw); max-height:80vh; overflow:auto;
+           background:#141414; color:#eee; border:1px solid #444; border-radius:14px; padding:12px; }
+  .dropzone { border:2px dashed #555; border-radius:10px; padding:16px; text-align:center; margin:8px 0; }
+  .dropzone.highlight { border-color:#9cf; background:rgba(100,150,255,.08); }
+  .col2 { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+  .box { border:1px solid #333; border-radius:10px; padding:10px; }
+  .help { opacity:.85; font-size:13px; }
+  .prog { height:8px; background:#2a2a2a; border-radius:6px; overflow:hidden; width: 180px; border:1px solid #444; }
+  .prog > i { display:block; height:100%; background:linear-gradient(90deg,#7ebaff,#4ad6ff); width:0%; transition: width .12s linear; }
+</style>
+<script type="importmap">
+  { "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }}
+</script>
+</head>
+<body>
+<div id="dock">
+  <div class="row" style="justify-content:space-between">
+    <strong>도움말</strong>
+    <div>
+      <button class="btn" id="btnUpload">업로드</button>
+      <button class="btn" id="btnHide">F1 숨김</button>
+    </div>
+  </div>
+
+  <details class="section" open>
+    <summary>교대 모드</summary>
+    <div class="row">
+      <label><input type="checkbox" id="altEnable" checked> 교대</label>
+      <label>유지</label><input id="altHold" type="range" min="0.25" max="20" step="0.25" value="3"><span id="altHoldVal">3.0s</span>
+      <span class="tag" id="altState">동작 중</span> <span class="tag" id="altCountdown"></span>
+    </div>
+    <div class="row"><label><input type="radio" name="altMode" id="altBoth" checked> 양안 반대 교대</label></div>
+    <div class="row">
+      <label><input type="radio" name="altMode" id="altFixL"> 좌안 픽스</label>
+      <select id="fixLType"><option value="metal">좌=메탈릭</option><option value="fhd">좌=FHD</option></select>
+    </div>
+    <div class="row">
+      <label><input type="radio" name="altMode" id="altFixR"> 우안 픽스</label>
+      <select id="fixRType"><option value="metal">우=메탈릭</option><option value="fhd">우=FHD</option></select>
+    </div>
+  </details>
+
+  <details class="section" open>
+    <summary>수동 미세 조정 (필요할 때만)</summary>
+    <div class="row help">자동 융합이 충분하지 않을 때만 아래 슬라이더로 미세 조정하세요.</div>
+    <div class="row">
+      <label>수평</label><input id="fuseH" type="range" min="-1000" max="1000" step="1" value="0"><span id="fuseHVal">0</span>
+      <label>수직</label><input id="fuseV" type="range" min="-200" max="200" step="1" value="0"><span id="fuseVVal">0</span>
+      <label><input type="checkbox" id="fuseOpp" checked> 좌/우 반대</label>
+      <button class="btn" id="fuseReset">리셋</button>
+    </div>
+  </details>
+
+  <details class="section" open>
+    <summary>검정 배경 자동 키잉</summary>
+    <div class="row help">실행 버튼을 누르면 자동으로 활성화됩니다. 배경이 회색이면 임계값을 약간 올리세요.</div>
+    <div class="row">
+      <label>임계값</label>
+      <input id="keyThres" type="range" min="0.00" max="0.20" step="0.005" value="0.06">
+      <span id="keyThresVal">0.060</span>
+    </div>
+  </details>
+
+  <details class="section" open>
+    <summary>시각 차이 가시화(디버그)</summary>
+    <div class="row">
+      <label>메탈릭 강도</label>
+      <input id="metalStrength" type="range" min="0" max="2" step="0.05" value="1.2">
+      <span id="metalStrengthVal">1.20</span>
+
+      <label><input type="checkbox" id="debugTint"> 디버그 틴트</label>
+      <select id="debugTintColor" title="틴트 색 선택">
+        <option value="green" selected>Green</option>
+        <option value="pink">Pink</option>
+        <option value="violet">Violet</option>
+        <option value="orange">Orange</option>
+        <option value="yellow">Yellow</option>
+        <option value="cyan">Cyan</option>
+        <option value="magenta">Magenta</option>
+        <option value="red">Red</option>
+        <option value="teal">Teal</option>
+        <option value="blue">Blue</option>
+      </select>
+
+      <label>엣지 가드(px)</label>
+      <input id="edgeGuard" type="range" min="0" max="8" step="1" value="2">
+      <span id="edgeGuardVal">2</span>
+    </div>
+  </details>
+</div>
+
+<div id="overlay">
+  <div id="panel">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <strong>좌/우 이미지 업로드</strong>
+      <button class="btn" id="btnCloseUpload">닫기</button>
+    </div>
+
+    <div class="col2">
+      <div class="box">
+        <details id="imgSecL" class="section" open>
+          <summary>이미지 업로드 (좌안)</summary>
+          <div class="row">
+            <button class="btn" id="applyImagesL">적용/미리보기</button>
+            <button class="btn" id="pickImagesL">이미지 파일 추가</button>
+            <input id="imageFilesL" type="file" accept="image/*" multiple style="display:none">
+            <span id="imgStatusL" class="tag"></span>
+          </div>
+          <div id="dropImagesL" class="dropzone">좌안용 이미지를 드래그 앤 드롭</div>
+        </details>
+      </div>
+      <div class="box">
+        <details id="imgSecR" class="section" open>
+          <summary>이미지 업로드 (우안)</summary>
+          <div class="row">
+            <button class="btn" id="applyImagesR">적용/미리보기</button>
+            <button class="btn" id="pickImagesR">이미지 파일 추가</button>
+            <input id="imageFilesR" type="file" accept="image/*" multiple style="display:none">
+            <span id="imgStatusR" class="tag"></span>
+          </div>
+          <div id="dropImagesR" class="dropzone">우안용 이미지를 드래그 앤 드롭</div>
+        </details>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div>
+          <button class="btn" id="runAuto">실행 ▶ 자동 수평융합 + 자동 키잉</button>
+          <span id="runStatus" class="tag">대기</span>
+        </div>
+        <div class="prog" title="진행률"><i id="progbar"></i></div>
+      </div>
+      <div class="help">※ 실행을 누르면 업로드 패널이 닫히고, 자동 키잉과 오토퓨즈가 즉시 시작됩니다.</div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ---------- 기본 셋업 ----------
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+renderer.xr.enabled = true;
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth/window.innerHeight, 0.01, 50);
+camera.position.set(0,1.4,1.5);
+camera.layers.enable(1); camera.layers.enable(2);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.1).texture;
+scene.add(new THREE.HemisphereLight(0xffffff,0x222233,0.7));
+
+const leftGroup = new THREE.Group();  leftGroup.layers.set(1);
+const rightGroup= new THREE.Group();  rightGroup.layers.set(2);
+scene.add(leftGroup, rightGroup);
+
+// ---------- 셰이더(블랙 키 포함) ----------
+const vsh = `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);} `;
+const fsh = `
+uniform sampler2D uTex;
+uniform float uMetal;
+uniform vec2  uOffset;
+uniform float uDotSize;
+uniform float uNonius;
+uniform float uStrength;
+uniform float uDbgOn;
+uniform vec3  uTint;
+uniform float uEdge;
+uniform float uKey; // black key threshold (0~0.2)
+varying vec2 vUv;
+vec3 sat(vec3 c, float s){ float l=dot(c, vec3(0.2126,0.7152,0.0722)); return mix(vec3(l), c, s); }
+vec3 toneMetal(vec3 c, float k){
+  vec3 h = pow(c, vec3(mix(1.0, 0.65, k)));
+  vec3 cool = mix(vec3(1.0), vec3(0.95, 0.98, 1.10), clamp(k,0.0,1.0));
+  float r = length(vUv - vec2(0.5));
+  float sheen = smoothstep(0.65, 0.15, r) * (0.10 + 0.25*k);
+  return h * cool + sheen;
+}
+void main(){
+  vec2 uv = vUv + uOffset;
+  vec2 texSize = vec2(textureSize(uTex, 0));
+  vec2 px = vec2(uEdge) / max(1.0, texSize.x);
+  vec2 uvSafe = clamp(uv, px, 1.0 - px);
+  vec4 s = texture2D(uTex, uvSafe);
+  vec3 c = s.rgb;
+  vec3 fhd = sat((c-0.5)*1.1+0.5, 1.0);
+  vec3 met = toneMetal( fhd, clamp(uStrength,0.0,2.0) );
+  vec3 col = mix(fhd, met, clamp(uMetal,0.0,1.0));
+  if(uDbgOn>0.5){
+    float l = dot(col, vec3(0.2126,0.7152,0.0722));
+    vec3 g = vec3(l);
+    vec3 t = clamp(g * uTint, 0.0, 1.0);
+    col = mix(g, t, clamp(uMetal,0.0,1.0));
+  }
+  float lum = dot(s.rgb, vec3(1.0));
+  float key = smoothstep(uKey*1.2, uKey*0.8, lum);
+  float alpha = (uNonius>0.5 && length(vUv-vec2(0.5)) < uDotSize/1000.0) ? 1.0 : key;
+  gl_FragColor = vec4(col, alpha);
+}`;
+function makePlane(){
+  const geo = new THREE.PlaneGeometry(1.8, 1.0125);
+  const mat = new THREE.ShaderMaterial({
+    uniforms:{
+      uTex:{value:null}, uMetal:{value:0}, uOffset:{value:new THREE.Vector2(0,0)},
+      uDotSize:{value:12.0}, uNonius:{value:0.0}, uStrength:{value:1.2},
+      uDbgOn:{value:0.0}, uTint:{value:new THREE.Vector3(0.7,1.6,0.7)},
+      uEdge:{value:2.0}, uKey:{value:0.06}
+    },
+    vertexShader:vsh, fragmentShader:fsh, transparent:true, depthWrite:false
+  });
+  return new THREE.Mesh(geo, mat);
+}
+const imgLeft = makePlane();  imgLeft.layers.set(1);  imgLeft.position.set(-0.42,1.45,-1.25); leftGroup.add(imgLeft);  imgLeft.visible=false;
+const imgRight= makePlane();  imgRight.layers.set(2); imgRight.position.set( 0.42,1.45,-1.25); rightGroup.add(imgRight); imgRight.visible=false;
+
+// ---------- 상태 ----------
+let altEnabled=true, altHold=3.0, altMode='both', fixLMetal=true, fixRMetal=true, lastParity=-1;
+let fuseHX=0, fuseVY=0;
+let imagesL=[], curImageL=-1;
+let imagesR=[], curImageR=-1;
+
+// ---------- 유틸 ----------
+function applyPerEyeState(leftMetal, rightMetal){
+  [imgLeft].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uMetal.value=leftMetal?1:0; m.material.needsUpdate=true; }});
+  [imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uMetal.value=rightMetal?1:0; m.material.needsUpdate=true; }});
+  document.getElementById('altState').textContent = (leftMetal? '좌: 메탈릭':'좌: FHD') + ' · ' + (rightMetal? '우: 메탈릭':'우: FHD');
+}
+function computeEyeMetals(parity){
+  if(altMode==='both') return { left:(parity===0), right:(parity!==0) };
+  if(altMode==='fixL'){ const r = (parity%2===0)?(!fixLMetal):(fixLMetal); return { left:fixLMetal, right:r }; }
+  const l = (parity%2===0)?(!fixRMetal):(fixRMetal); return { left:l, right:fixRMetal };
+}
+function applyFusion(){
+  const w = renderer.domElement.width, h = renderer.domElement.height;
+  const ox = fuseHX / Math.max(1,w);
+  const oy = fuseVY / Math.max(1,h);
+  const Rx = document.getElementById('fuseOpp').checked ? -ox :  ox;
+  const Ry = document.getElementById('fuseOpp').checked ? -oy :  oy;
+  [imgLeft].forEach(m=> m?.material?.uniforms?.uOffset && (m.material.uniforms.uOffset.value.set( ox, oy)));
+  [imgRight].forEach(m=> m?.material?.uniforms?.uOffset && (m.material.uniforms.uOffset.value.set(Rx,Ry)));
+}
+function setKey(v){ [imgLeft,imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uKey.value=v; m.material.needsUpdate=true; } }); }
+function timeout(ms){ return new Promise(r=> setTimeout(r, ms)); }
+
+// ---------- 업로드 ----------
+const overlay = document.getElementById('overlay');
+document.getElementById('btnUpload').addEventListener('click', ()=> overlay.style.display='block');
+document.getElementById('btnCloseUpload').addEventListener('click', ()=> overlay.style.display='none');
+overlay.addEventListener('click', (e)=>{ if(e.target===overlay) overlay.style.display='none'; });
+
+function handleImagesSide(side, fileList){
+  const arr = Array.from(fileList||[]).filter(f=> f.type.startsWith('image/'));
+  const mapped = arr.map(f=> ({ name:f.name, url:URL.createObjectURL(f) }));
+  if(side==='L'){ imagesL = imagesL.concat(mapped); document.getElementById('imgStatusL').textContent = imagesL.length?`${imagesL.length}장`:'없음'; }
+  else { imagesR = imagesR.concat(mapped); document.getElementById('imgStatusR').textContent = imagesR.length?`${imagesR.length}장`:'없음'; }
+}
+async function showImageSide(side, idx){
+  const list = (side==='L')? imagesL : imagesR;
+  if(!list.length) return;
+  const loader = new THREE.TextureLoader();
+  const tex = await new Promise(res=> loader.load(list[idx].url, t=>res(t)));
+  tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.ClampToEdgeWrapping; tex.generateMipmaps=false; tex.minFilter=THREE.LinearFilter; tex.magFilter=THREE.LinearFilter;
+  if(side==='L'){ imgLeft.material.uniforms.uTex.value = tex; imgLeft.visible = true; } else { imgRight.material.uniforms.uTex.value = tex; imgRight.visible = true; }
+}
+
+function wireSide(prefix, side){
+  const pick = document.getElementById('pickImages'+prefix);
+  const filesEl = document.getElementById('imageFiles'+prefix);
+  const applyBtn = document.getElementById('applyImages'+prefix);
+  const drop = document.getElementById('dropImages'+prefix);
+  pick.addEventListener('click', ()=> filesEl.click());
+  filesEl.addEventListener('change', (e)=> handleImagesSide(side, e.target.files));
+  ['dragenter','dragover','dragleave','drop'].forEach(ev=> drop.addEventListener(ev, (ev2)=> ev2.preventDefault()));
+  drop.addEventListener('dragover', ()=> drop.classList.add('highlight'));
+  drop.addEventListener('dragleave', ()=> drop.classList.remove('highlight'));
+  drop.addEventListener('drop', (e)=>{ drop.classList.remove('highlight'); handleImagesSide(side, e.dataTransfer.files); });
+  applyBtn.addEventListener('click', async ()=>{
+    if(side==='L' && imagesL.length){ curImageL=0; await showImageSide('L',curImageL); }
+    if(side==='R' && imagesR.length){ curImageR=0; await showImageSide('R',curImageR); }
+  });
+}
+wireSide('L','L'); wireSide('R','R');
+
+// ---------- 오토퓨즈(프리즈 방지) ----------
+function texImage(mesh){ return mesh.material?.uniforms?.uTex?.value?.image || null; }
+function toMask(img, wTarget){
+  const w = wTarget, h = Math.round(img.height * (w / img.width));
+  const c = document.createElement('canvas'); c.width=w; c.height=h;
+  const ctx = c.getContext('2d', {willReadFrequently:true});
+  ctx.drawImage(img,0,0,w,h);
+  const d = ctx.getImageData(0,0,w,h).data;
+  const mask = new Uint8Array(w*h);
+  for(let i=0, p=0;i<d.length;i+=4, p++){
+    const r=d[i], g=d[i+1], b=d[i+2], a=d[i+3];
+    mask[p] = (a>10 && (r+g+b)>48) ? 1 : 0;
+  }
+  return {w,h,mask};
+}
+async function scoreXorAsync(mA, mB, dx, dy){
+  const w = mA.w, h = mA.h;
+  let xor=0, overlap=0;
+  for(let y=0;y<h;y++){
+    const y2 = y+dy;
+    if(y2>=0 && y2<h){
+      const rowA = y*w, rowB = y2*w;
+      for(let x=0;x<w;x++){
+        const x2 = x+dx;
+        if(x2>=0 && x2<w){
+          const a = mA.mask[rowA + x];
+          const b = mB.mask[rowB + x2];
+          xor += (a^b); overlap += (a&b);
+        }
+      }
+    }
+    if((y & 31)===0) await timeout(0);
+  }
+  return xor - overlap*2;
+}
+async function searchAroundAsync(mA, mB, center, radius, step, onProgress){
+  let best={dx:center.dx, dy:center.dy, sc:-1e9};
+  const totalY = Math.floor((2*radius)/step)+1;
+  let yCount = 0;
+  for(let dy=center.dy-radius; dy<=center.dy+radius; dy+=step){
+    for(let dx=center.dx-radius; dx<=center.dx+radius; dx+=step){
+      const s = await scoreXorAsync(mA,mB,dx,dy);
+      if(s>best.sc){ best={dx,dy,sc:s}; }
+    }
+    yCount++; if(onProgress) onProgress(yCount/totalY);
+    await timeout(0);
+  }
+  return best;
+}
+async function bestOffsetMultiScaleAsync(imgA, imgB, onProgress){
+  const scales = [220, 360, 560];
+  let best = {dx:0, dy:0, sc:-1e9};
+  for(let i=0;i<scales.length;i++){
+    const W = scales[i];
+    const mA = toMask(imgA, W);
+    const mB = toMask(imgB, W);
+    const step = (i===0)?6:(i===1)?3:1;
+    const radius = (i===0)?Math.floor(mA.w*0.40):(i===1)?Math.floor(mA.w*0.25):Math.floor(mA.w*0.12);
+    const prevW = scales[Math.max(0,i-1)]||W;
+    const center = {dx: Math.round(best.dx*(W/prevW)), dy: Math.round(best.dy*(W/prevW))};
+    let local = await searchAroundAsync(mA,mB, center, radius, step, (p)=> onProgress && onProgress((i+p)/scales.length));
+    local = await searchAroundAsync(mA,mB, local, Math.max(2, step), 1, (p)=> onProgress && onProgress((i+0.9+p*0.1)/scales.length));
+    best = local;
+  }
+  return best;
+}
+
+// ---------- 실행 버튼: 자동 적용 + 패널 닫힘 + 진행 ----------
+const runBtn = document.getElementById('runAuto');
+const runStatus = document.getElementById('runStatus');
+const progbar = document.getElementById('progbar');
+const keyThres = document.getElementById('keyThres');
+const keyThresVal = document.getElementById('keyThresVal');
+function setProgress(v){ progbar.style.width = (Math.round(v*100))+'%'; }
+
+async function ensureImagesApplied(){
+  if(imagesL.length && !imgLeft.visible){ curImageL=0; await showImageSide('L',curImageL); }
+  if(imagesR.length && !imgRight.visible){ curImageR=0; await showImageSide('R',curImageR); }
+}
+
+async function runAutoAll(){
+  try{
+    document.getElementById('overlay').style.display='none'; // 먼저 닫기
+    runStatus.textContent = '준비 중…';
+    setProgress(0);
+
+    await ensureImagesApplied();
+
+    const L = texImage(imgLeft), R = texImage(imgRight);
+    if(!L || !R){
+      runStatus.textContent = '좌/우 이미지를 먼저 추가하세요';
+      setProgress(0);
+      return;
+    }
+    const keyV = Number(keyThres.value); keyThresVal.textContent = keyV.toFixed(3);
+    setKey(keyV);
+
+    runStatus.textContent = '분석 중…';
+    setProgress(0.02);
+    await Promise.all([L.decode?.(), R.decode?.()].map(p=> p?.catch?.(()=>{})));
+    const best = await bestOffsetMultiScaleAsync(L, R, (p)=> setProgress(0.02 + 0.96*p));
+    fuseHX = best.dx/2; fuseVY = best.dy/2;
+    const hSlider = document.getElementById('fuseH'), vSlider=document.getElementById('fuseV');
+    hSlider.value = String(Math.round(fuseHX));
+    vSlider.value = String(Math.round(fuseVY));
+    document.getElementById('fuseHVal').textContent = hSlider.value;
+    document.getElementById('fuseVVal').textContent = vSlider.value;
+    applyFusion();
+    runStatus.textContent = `완료: H ${Math.round(best.dx)} · V ${Math.round(best.dy)}`;
+    setProgress(1);
+  }catch(err){
+    console.error(err);
+    runStatus.textContent = '오류';
+  }
+}
+runBtn.addEventListener('click', runAutoAll);
+
+// ---------- 수동 미세 조정 ----------
+const fuseH = document.getElementById('fuseH'), fuseHVal=document.getElementById('fuseHVal');
+const fuseV = document.getElementById('fuseV'), fuseVVal=document.getElementById('fuseVVal');
+document.getElementById('fuseReset').addEventListener('click', ()=>{ fuseH.value=0; fuseV.value=0; fuseHVal.textContent='0'; fuseVVal.textContent='0'; fuseHX=0; fuseVY=0; applyFusion(); });
+[fuseH,fuseV].forEach((el)=> el.addEventListener('input', ()=>{ if(el===fuseH){ fuseHX=Number(fuseH.value); fuseHVal.textContent=fuseH.value; } else { fuseVY=Number(fuseV.value); fuseVVal.textContent=fuseV.value; } applyFusion(); }));
+
+// ---------- 디버그/비주얼 ----------
+const metalStrength = document.getElementById('metalStrength');
+const metalStrengthVal = document.getElementById('metalStrengthVal');
+const debugTint = document.getElementById('debugTint');
+const debugTintColor = document.getElementById('debugTintColor');
+const edgeGuard = document.getElementById('edgeGuard');
+const edgeGuardVal = document.getElementById('edgeGuardVal');
+const TINTS = { green:[0.7,1.6,0.7], pink:[1.4,0.8,1.4], violet:[1.0,0.7,1.6], orange:[1.6,1.0,0.6], yellow:[1.6,1.6,0.6], cyan:[0.8,1.2,1.6], magenta:[1.4,0.7,1.4], red:[1.6,0.7,0.7], teal:[0.7,1.2,1.2], blue:[0.7,0.8,1.6] };
+function applyVisuals(){
+  const k = Number(metalStrength.value); metalStrengthVal.textContent = k.toFixed(2);
+  [imgLeft,imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uStrength.value=k; m.material.needsUpdate=true; }});
+  const dbgOn = debugTint.checked ? 1.0 : 0.0;
+  [imgLeft,imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uDbgOn.value=dbgOn; m.material.needsUpdate=true; }});
+  const rgb = TINTS[debugTintColor.value] || TINTS.green;
+  [imgLeft,imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uTint.value.set(rgb[0],rgb[1],rgb[2]); m.material.needsUpdate=true; }});
+  const eg = Number(edgeGuard.value); edgeGuardVal.textContent = eg.toString();
+  [imgLeft,imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uEdge.value=eg; m.material.needsUpdate=true; }});
+  keyThresVal.textContent = Number(keyThres.value).toFixed(3);
+}
+[metalStrength, debugTint, debugTintColor, edgeGuard, keyThres].forEach(el=> el.addEventListener('input', applyVisuals));
+applyVisuals();
+
+// ---------- 교대 모드 ----------
+const altEnable = document.getElementById('altEnable');
+const altHoldEl = document.getElementById('altHold'); const altHoldVal=document.getElementById('altHoldVal');
+const altBoth = document.getElementById('altBoth'); const altFixL = document.getElementById('altFixL'); const altFixR = document.getElementById('altFixR');
+const fixLType = document.getElementById('fixLType'); const fixRType = document.getElementById('fixRType');
+altEnable.addEventListener('change', ()=>{ altEnabled = altEnable.checked; lastParity=-1; document.getElementById('altState').textContent = altEnabled?'동작 중':'비활성'; applyImmediateState(); });
+altHoldEl.addEventListener('input', ()=>{ altHold=Number(altHoldEl.value); altHoldVal.textContent=altHold.toFixed(2)+'s'; });
+function syncAlt(){ altMode = altBoth.checked ? 'both' : (altFixL.checked ? 'fixL' : 'fixR'); fixLMetal = (fixLType.value==='metal'); fixRMetal = (fixRType.value==='metal'); lastParity=-1; applyImmediateState(); }
+[altBoth,altFixL,altFixR,fixLType,fixRType].forEach(el=> el.addEventListener('change', syncAlt));
+function applyImmediateState(){
+  const sec = performance.now()/1000;
+  if(!altEnabled){ applyPerEyeState(false, true); return; }
+  if(altMode==='both'){
+    const parity = Math.floor((sec/Math.max(0.25, altHold))) % 2;
+    const st = computeEyeMetals(parity); applyPerEyeState(st.left, st.right);
+  } else if(altMode==='fixL'){
+    const rightMetal = (Math.floor(sec/Math.max(0.25,altHold))%2)===1;
+    applyPerEyeState(fixLMetal, rightMetal);
+  } else if(altMode==='fixR'){
+    const leftMetal = (Math.floor(sec/Math.max(0.25,altHold))%2)===1;
+    applyPerEyeState(leftMetal, fixRMetal);
+  }
+}
+applyImmediateState();
+
+// ---------- 렌더 루프 ----------
+renderer.setAnimationLoop(function(){
+  const sec = performance.now()/1000;
+  const xrCam = renderer.xr.getCamera(camera);
+  if(xrCam && xrCam.isArrayCamera && xrCam.cameras && xrCam.cameras.length>=2){
+    const camL = xrCam.cameras[0];
+    const camR = xrCam.cameras[1];
+    camL.layers.enable(1); camL.layers.disable(2);
+    camR.layers.enable(2); camR.layers.disable(1);
+  }
+  if(altEnabled){
+    if(altMode==='both'){
+      const parity = Math.floor((sec/Math.max(0.25, altHold))) % 2;
+      const remain = Math.max(0, (altHold - (sec % altHold)));
+      document.getElementById('altCountdown').textContent = remain.toFixed(1)+'s';
+      if(parity!==lastParity){ const st = computeEyeMetals(parity); applyPerEyeState(st.left, st.right); lastParity = parity; }
+    } else {
+      document.getElementById('altCountdown').textContent = '고정';
+      applyImmediateState();
+    }
+  } else {
+    document.getElementById('altCountdown').textContent = '';
+  }
+  renderer.render(scene, camera);
+});
+
+// ---------- 단축키 ----------
+document.addEventListener('keydown', (e)=>{ if(e.key==='F1'){ e.preventDefault(); const d=document.getElementById('dock'); d.style.display = (d.style.display==='none'?'':'none'); }});
+</script>
+</body>
+</html>
